@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Desktop layout plugins and their dependencies start ahead of unrelated plugins, and server logs identify startup cleanup and plugin archives as they begin
 - The Homepage switch on Home stays fully visible on narrow screens
 - Features enabled together on SQLite can finish their setup without a database transaction error
 - When the server runs out of memory, a feature's process is stopped instead of the whole server

@@ -19,6 +19,7 @@ import {
   unsafeArchivePath,
 } from "../../plugins/loader.js";
 import { createFixturePlugin } from "./fixture-plugin.js";
+import { pluginLogger } from "../../utils/logger.js";
 import {
   clearRevocationLists,
   setRevocationList,
@@ -58,6 +59,34 @@ afterEach(() => {
 });
 
 describe("PluginLoader discovery", () => {
+  it("logs which archive it is opening before reading it", async () => {
+    const user = tempRoot("termix-data-");
+    const plugins = path.join(user, "plugins");
+    fs.mkdirSync(plugins);
+    const archive = path.join(plugins, "sample.tmxplug");
+    fs.writeFileSync(archive, "");
+    setRoots(path.join(user, "bundled"), user);
+
+    const loader = new PluginLoader();
+    const info = vi.spyOn(pluginLogger, "info");
+    const loadArtifact = vi
+      .spyOn(loader, "loadArtifact")
+      .mockRejectedValue(new Error("unreadable archive"));
+    try {
+      await loader.loadAll();
+      expect(loadArtifact).toHaveBeenCalledWith(archive, expect.any(Set));
+      expect(info).toHaveBeenCalledWith(
+        "Checking and unpacking plugin archive sample.tmxplug",
+        { operation: "plugin_load" },
+      );
+      expect(info.mock.invocationCallOrder[0]).toBeLessThan(
+        loadArtifact.mock.invocationCallOrder[0],
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it("loads a valid plugin directory", async () => {
     const fixture = createFixturePlugin();
     cleanups.push(fixture.cleanup);
@@ -243,6 +272,71 @@ describe("PluginLoader dependency resolution", () => {
     expect(blocked.size).toBe(0);
     expect(order.indexOf("beta")).toBeLessThan(order.indexOf("alpha"));
   });
+
+  it.each([
+    {
+      embedded: "true",
+      beforeSlow: ["dependency", "provider", "optional", "shell"],
+    },
+    { embedded: "false", beforeSlow: [] },
+  ])(
+    "starts desktop layouts ahead of an unrelated slow plugin ($embedded)",
+    async ({ embedded, beforeSlow }) => {
+      vi.stubEnv("ELECTRON_EMBEDDED", embedded);
+      const loader = await loadAll([
+        { id: "slow" },
+        { id: "dependency" },
+        { id: "provider" },
+        { id: "optional" },
+        { id: "shell" },
+        { id: "tail" },
+      ]);
+      Object.assign(loader.get("shell")!.manifest, {
+        contributes: { layouts: [{ id: "custom", label: "Custom" }] },
+        dependencies: { dependency: "^1.0.0" },
+        optionalDependencies: { optional: "^1.0.0" },
+        requires: [{ service: "provider.sample", versionRange: "^1.0.0" }],
+      });
+      loader.get("provider")!.manifest.provides = [
+        {
+          service: "provider.sample",
+          version: "1.0.0",
+          permission: "sample.use",
+        },
+      ];
+
+      let finishSlow!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        finishSlow = resolve;
+      });
+      const activate = vi
+        .spyOn(loader, "activate")
+        .mockImplementation(async (id) => {
+          if (id === "slow") await slow;
+        });
+      const run = loader.activateAll([
+        "slow",
+        "dependency",
+        "provider",
+        "shell",
+        "optional",
+        "tail",
+      ]);
+      try {
+        await vi.waitFor(() => expect(activate).toHaveBeenCalledWith("slow"));
+        expect(activate.mock.calls.flat()).toEqual([...beforeSlow, "slow"]);
+      } finally {
+        finishSlow();
+        await run;
+      }
+      const remaining = ["dependency", "provider", "optional", "shell", "tail"];
+      expect((await run).activated).toEqual([
+        ...beforeSlow,
+        "slow",
+        ...remaining.filter((id) => !beforeSlow.includes(id)),
+      ]);
+    },
+  );
 
   it("counts a provider still in the boot queue as starting", async () => {
     const bundled = tempRoot("termix-bundled-");

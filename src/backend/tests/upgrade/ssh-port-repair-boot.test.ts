@@ -71,7 +71,27 @@ it("repairs 2.8 and classified rows once, across reopened boots", async () => {
        VALUES (4, 'owner', '192.0.2.4', 2224, 22, 'root', 'password', '{"core":[]}')`,
     )
     .run();
-  await first.repair();
+  const { databaseLogger, systemLogger } =
+    await import("../../utils/logger.js");
+  const databaseInfo = vi.spyOn(databaseLogger, "info");
+  const systemInfo = vi.spyOn(systemLogger, "info");
+  try {
+    await first.repair();
+    const migration = databaseInfo.mock.calls.findIndex(
+      ([, details]) => details?.operation === "dek_migration_boot",
+    );
+    const next = systemInfo.mock.calls.findIndex(
+      ([, details]) => details?.operation === "backend_init_core_migrations",
+    );
+    expect(migration).toBeGreaterThanOrEqual(0);
+    expect(next).toBeGreaterThanOrEqual(0);
+    expect(systemInfo.mock.invocationCallOrder[next]).toBeGreaterThan(
+      databaseInfo.mock.invocationCallOrder[migration],
+    );
+  } finally {
+    databaseInfo.mockRestore();
+    systemInfo.mockRestore();
+  }
 
   const read = (db: typeof first.db) =>
     db

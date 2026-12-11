@@ -29,6 +29,7 @@ import {
 } from "./isolation.js";
 import { getPluginRunner } from "./sandbox/runner.js";
 import { getLocalVersion } from "../utils/app-version.js";
+import { isEmbeddedBackend } from "../utils/embedded-host.js";
 import type { PluginManifest } from "@termix-ssh/plugin-sdk/manifest";
 import {
   getBundledPluginsDir,
@@ -396,6 +397,10 @@ export class PluginLoader {
         if (source === "bundled" && this.uninstalled.has(entry.name)) continue;
         try {
           if (isArtifact) {
+            pluginLogger.info(
+              `Checking and unpacking plugin archive ${entry.name}`,
+              { operation: "plugin_load" },
+            );
             const plugin = await this.loadArtifact(dir, bundledIds);
             const index = loaded.findIndex((other) => other.id === plugin.id);
             if (index >= 0) loaded[index] = plugin;
@@ -831,6 +836,40 @@ export class PluginLoader {
     this.options.onFailed?.(plugin);
   }
 
+  /** Promote layouts and their prerequisites without adding concurrent starts. */
+  private prioritizeLayouts(order: string[]): string[] {
+    const priority = new Set<string>();
+    const dependencies = new Set<string>();
+    const services = new Set<string>();
+    // Only providers already ahead of a consumer can satisfy it during a
+    // serial start. Walk backwards to keep those providers ahead of it.
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      const { manifest } = this.requirePlugin(id);
+      if (
+        !manifest.contributes?.layouts?.length &&
+        !dependencies.has(id) &&
+        !manifest.provides?.some(({ service }) => services.has(service))
+      ) {
+        continue;
+      }
+      priority.add(id);
+      for (const dep of Object.keys(manifest.dependencies ?? {})) {
+        dependencies.add(dep);
+      }
+      for (const dep of Object.keys(manifest.optionalDependencies ?? {})) {
+        dependencies.add(dep);
+      }
+      for (const { service } of manifest.requires ?? []) {
+        services.add(service);
+      }
+    }
+    return [
+      ...order.filter((id) => priority.has(id)),
+      ...order.filter((id) => !priority.has(id)),
+    ];
+  }
+
   /** Activates a set of plugins in dependency order. */
   async activateAll(pluginIds: string[]): Promise<{
     activated: string[];
@@ -863,7 +902,9 @@ export class PluginLoader {
       });
     }
 
-    for (const id of order) {
+    for (const id of isEmbeddedBackend()
+      ? this.prioritizeLayouts(order)
+      : order) {
       try {
         await this.activate(id);
         activated.push(id);

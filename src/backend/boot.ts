@@ -40,6 +40,9 @@ export async function runCoreBootMigrations(): Promise<void> {
     await import("./utils/crypto-migration/dek-migration.js");
   await runBootDekMigration({ cleanupLegacy: true });
 
+  systemLogger.info("Cleaning up legacy shares and preparing core services", {
+    operation: "backend_init_core_migrations",
+  });
   const { runLegacySharedCredentialCleanup } =
     await import("./utils/crypto-migration/legacy-share-cleanup.js");
   await runLegacySharedCredentialCleanup();
